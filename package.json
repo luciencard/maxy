@@ -1,7 +1,7 @@
 {
   "name": "maxy",
   "productName": "Maxy",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Maxy : le store des jeux et applications MaxyGame",
   "homepage": "https://maxygame.web.app",
   "author": "MaxyGame <maxygame.web.app>",
@@ -22,10 +22,30 @@
     "appId": "app.maxygame.maxy",
     "productName": "Maxy",
     "copyright": "MaxyGame",
-    "directories": { "output": "release", "buildResources": "build" },
-    "files": ["main.js", "preload.js", "offline.html", "build/icon.png"],
-    "protocols": [{ "name": "Maxy", "schemes": ["maxy"] }],
-    "win": { "target": "nsis", "icon": "build/icon.png", "artifactName": "Maxy-Setup.${ext}" },
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "offline.html",
+      "splash.html",
+      "build/icon.png"
+    ],
+    "protocols": [
+      {
+        "name": "Maxy",
+        "schemes": [
+          "maxy"
+        ]
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png",
+      "artifactName": "Maxy-Setup.${ext}"
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -40,17 +60,31 @@
       "icon": "build/icon.png",
       "artifactName": "Maxy-mac-${arch}.${ext}"
     },
-    "dmg": { "title": "Maxy" },
+    "dmg": {
+      "title": "Maxy"
+    },
     "linux": {
       "category": "Game",
       "icon": "build/icon.png",
       "maintainer": "MaxyGame",
       "synopsis": "Le store des jeux MaxyGame",
       "executableName": "maxy",
-      "mimeTypes": ["x-scheme-handler/maxy"]
+      "mimeTypes": [
+        "x-scheme-handler/maxy"
+      ]
     },
-    "appImage": { "artifactName": "Maxy-linux-x86_64.AppImage" },
-    "deb": { "artifactName": "Maxy-linux-amd64.deb" },
-    "publish": [{ "provider": "github", "owner": "luciencard", "repo": "maxy" }]
+    "appImage": {
+      "artifactName": "Maxy-linux-x86_64.AppImage"
+    },
+    "deb": {
+      "artifactName": "Maxy-linux-amd64.deb"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "luciencard",
+        "repo": "maxy"
+      }
+    ]
   }
 }

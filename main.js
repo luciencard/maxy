@@ -54,14 +54,63 @@ app.on('open-url', (e, url) => { e.preventDefault(); openLink(url); }); // macOS
 const isStore = url => { try { return new URL(url).origin === STORE_ORIGIN; } catch { return false; } };
 const isAuth = url => { try { const h = new URL(url).hostname; return AUTH_HOSTS.some(r => r.test(h)); } catch { return false; } };
 
-function createWindow() {
-  win = new BrowserWindow({
-    width: 1280, height: 820, minWidth: 900, minHeight: 600,
-    title: 'Maxy', backgroundColor: '#16182a', show: false,
-    icon: path.join(__dirname, 'build', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false }
+// Taille et position de la fenêtre, gardées d'une fois sur l'autre.
+const STATE_FILE = () => path.join(app.getPath('userData'), 'fenetre.json');
+function loadState() {
+  try { return JSON.parse(require('fs').readFileSync(STATE_FILE(), 'utf8')); } catch { return { width: 1280, height: 820 }; }
+}
+function saveState() {
+  if (!win || win.isDestroyed()) return;
+  const b = win.getNormalBounds();
+  try { require('fs').writeFileSync(STATE_FILE(), JSON.stringify({ ...b, maximized: win.isMaximized() })); } catch { /* sans importance */ }
+}
+
+// Petite fenêtre de chargement, comme celle de Steam, le temps que le store arrive.
+let splash = null;
+function showSplash() {
+  splash = new BrowserWindow({
+    width: 340, height: 380, frame: false, resizable: false, movable: true, show: false, center: true,
+    backgroundColor: '#1e1838', skipTaskbar: false, title: 'Maxy', icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: { sandbox: true, contextIsolation: true }
   });
-  win.once('ready-to-show', () => win.show());
+  splash.loadFile(path.join(__dirname, 'splash.html'));
+  splash.once('ready-to-show', () => splash && splash.show());
+  splash.on('closed', () => { splash = null; });
+}
+function closeSplash() { if (splash && !splash.isDestroyed()) splash.close(); }
+
+const MAC = process.platform === 'darwin';
+function createWindow() {
+  const st = loadState();
+  win = new BrowserWindow({
+    x: st.x, y: st.y, width: st.width || 1280, height: st.height || 820, minWidth: 940, minHeight: 600,
+    title: 'Maxy', backgroundColor: '#e9e6f2', show: false,
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    // Pas de barre de titre ni de menu Windows : le store dessine sa propre barre ; seuls les boutons de la fenêtre restent.
+    titleBarStyle: 'hidden',
+    ...(MAC ? { trafficLightPosition: { x: 18, y: 20 } } : { titleBarOverlay: { color: '#e9e6f2', symbolColor: '#1e1838', height: 56 } }),
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
+  });
+  win.once('ready-to-show', () => {
+    if (st.maximized) win.maximize();
+    win.show();
+    closeSplash();
+  });
+  setTimeout(() => { if (win && !win.isVisible()) { win.show(); closeSplash(); } }, 20000);
+  ['resize', 'move', 'close'].forEach(ev => win.on(ev, saveState));
+  // Une app, pas une page web : pas de zoom à la molette ni au pavé tactile.
+  win.webContents.setVisualZoomLevelLimits(1, 1);
+  win.webContents.on('zoom-changed', () => win.webContents.setZoomFactor(1));
+  // Raccourcis (le menu n'est plus affiché)
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return;
+    const mod = MAC ? input.meta : input.control;
+    const k = input.key.toLowerCase();
+    if ((mod && k === 'r') || k === 'f5') { e.preventDefault(); win.loadURL(STORE_URL); }
+    else if (k === 'f11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
+    else if (mod && input.shift && k === 'i') { e.preventDefault(); win.webContents.toggleDevTools(); }
+    else if (mod && (k === '+' || k === '-' || k === '=' || k === '0')) e.preventDefault();
+  });
 
   const firstLink = process.argv.find(a => a.startsWith('maxy://'));
   const route = pendingLink || (firstLink && linkToRoute(firstLink)) || '';
@@ -161,6 +210,12 @@ ipcMain.handle('app:infos', e => {
   return { version: app.getVersion(), platform: process.platform, arch: process.arch };
 });
 
+// Couleur des boutons de la fenêtre (clair dans le store, sombre pendant une partie).
+ipcMain.handle('app:barre', (e, sombre) => {
+  checkSender(e);
+  if (!MAC && win && win.setTitleBarOverlay) win.setTitleBarOverlay(sombre ? { color: '#1e1838', symbolColor: '#ffffff' } : { color: '#e9e6f2', symbolColor: '#1e1838' });
+});
+
 ipcMain.handle('app:externe', (e, url) => {
   checkSender(e);
   if (typeof url === 'string' && /^https:\/\//.test(url)) shell.openExternal(url);
@@ -189,6 +244,8 @@ function setupUpdates() {
 // ------------------------------------------------------------------ menu (court)
 function buildMenu() {
   const mac = process.platform === 'darwin';
+  // Windows et Linux : aucun menu (comme Steam). Les raccourcis sont gérés dans createWindow.
+  if (!mac) { Menu.setApplicationMenu(null); return; }
   const template = [
     ...(mac ? [{ role: 'appMenu' }] : []),
     { label: 'Maxy', submenu: [
@@ -213,6 +270,7 @@ function buildMenu() {
 
 app.whenReady().then(() => {
   buildMenu();
+  showSplash();
   createWindow();
   setupUpdates();
   app.on('activate', () => { if (!win) createWindow(); });

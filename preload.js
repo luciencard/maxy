@@ -11,6 +11,13 @@ if (location.origin === 'https://maxygame.web.app') {
     desinstaller: id => ipcRenderer.invoke('jeux:desinstaller', id),
     ouvrirDossier: () => ipcRenderer.invoke('app:ouvrir-dossier'),
     externe: url => ipcRenderer.invoke('app:externe', url),
+    plateforme: process.platform,
+    barre: sombre => ipcRenderer.invoke('app:barre', !!sombre),
     surRoute: cb => ipcRenderer.on('route', (_e, route) => cb(route))
   });
+}
+
+// Une vraie app : marque la page pour que le store dessine sa barre de titre.
+if (location.origin === 'https://maxygame.web.app') {
+  window.addEventListener('DOMContentLoaded', () => document.documentElement.classList.add('maxy-app', 'maxy-' + process.platform));
 }
