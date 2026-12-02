@@ -27,6 +27,10 @@ jobs:
         with:
           node-version: 22
       - run: npm install
+      # macOS : Spotlight indexe l'image disque pendant la création du .dmg et la garde « occupée »
+      # (erreur « hdiutil detach »). On coupe l'indexation sur la machine de build.
+      - if: runner.os == 'macOS'
+        run: sudo mdutil -a -i off || true
       - run: npx electron-builder ${{ matrix.args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
