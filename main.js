@@ -147,10 +147,10 @@ function checkId(id) {
   if (typeof id !== 'string' || !ID_RE.test(id)) throw new Error('Identifiant de jeu invalide.');
   return path.join(GAMES_DIR(), id);
 }
-const META_KEYS = ['title', 'author', 'type', 'category', 'age', 'version', 'updatedAt', 'thumbnail', 'orientation'];
+const META_KEYS = ['title', 'author', 'type', 'category', 'age', 'ageTags', 'version', 'updatedAt', 'thumbnail', 'orientation'];
 function cleanMeta(m) {
   const out = {};
-  for (const k of META_KEYS) if (m && m[k] != null) out[k] = typeof m[k] === 'string' ? m[k].slice(0, k === 'thumbnail' ? 300000 : 300) : m[k];
+  for (const k of META_KEYS) if (m && m[k] != null) out[k] = typeof m[k] === 'string' ? m[k].slice(0, k === 'thumbnail' ? 300000 : 300) : Array.isArray(m[k]) ? m[k].filter(x => typeof x === 'string').slice(0, 12).map(x => x.slice(0, 60)) : m[k];
   return out;
 }
 
@@ -219,6 +219,148 @@ ipcMain.handle('app:barre', (e, sombre) => {
 ipcMain.handle('app:externe', (e, url) => {
   checkSender(e);
   if (typeof url === 'string' && /^https:\/\//.test(url)) shell.openExternal(url);
+});
+
+// ------------------------------------------------------------------ jeux lancés comme sur Steam
+// Le moteur de jeu (dossier moteur/) est inclus dans l'app et servi par un petit serveur joignable seulement depuis cet
+// ordinateur (127.0.0.1) : il faut une vraie adresse pour le service worker du moteur. Chaque jeu s'ouvre dans sa fenêtre,
+// à partir du fichier installé : pas besoin d'Internet (sauf pour les jeux en ligne).
+const http = require('http');
+const crypto = require('crypto');
+const ENGINE_DIR = path.join(__dirname, 'moteur');
+const MIME = {
+  html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
+  json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg',
+  wasm: 'application/wasm', txt: 'text/plain; charset=utf-8', woff2: 'font/woff2', ttf: 'font/ttf'
+};
+let gamePort = 0, serverStarting = null;
+function startGameServer() {
+  if (serverStarting) return serverStarting;
+  serverStarting = new Promise((resolve, reject) => {
+    const server = http.createServer(async (req, res) => {
+      // Refuse les requêtes qui ne viennent pas de l'adresse locale (protection contre le « DNS rebinding »).
+      if (req.headers.host !== `127.0.0.1:${gamePort}` || (req.method !== 'GET' && req.method !== 'HEAD')) { res.writeHead(403).end(); return; }
+      let p;
+      try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { res.writeHead(400).end(); return; }
+      if (p === '/') p = '/jeu.html';
+      const file = path.join(ENGINE_DIR, path.normalize(p).replace(/^([/\\])+/, ''));
+      if (!file.startsWith(ENGINE_DIR + path.sep)) { res.writeHead(403).end(); return; }
+      try {
+        const data = await fs.readFile(file);
+        const headers = { 'Content-Type': MIME[path.extname(file).slice(1).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff' };
+        if (p === '/sw.js') headers['Service-Worker-Allowed'] = '/';
+        res.writeHead(200, headers);
+        res.end(req.method === 'HEAD' ? undefined : data);
+      } catch { res.writeHead(404).end('Introuvable'); }
+    });
+    // Toujours le même port si possible : le cache des jeux reste au même endroit d'une fois sur l'autre.
+    const listen = port => server.listen(port, '127.0.0.1');
+    server.on('listening', () => { gamePort = server.address().port; resolve(gamePort); });
+    server.on('error', err => { if (err.code === 'EADDRINUSE' && server.address() == null) listen(0); else reject(err); });
+    listen(47823);
+  });
+  return serverStarting;
+}
+
+const gameWins = new Map(); // webContents.id -> { id, infos, win }
+function gameOf(e) {
+  const g = gameWins.get(e.sender.id);
+  if (!g) throw new Error('Accès refusé.');
+  return g;
+}
+
+ipcMain.handle('jeu:lancer', async (e, id) => {
+  checkSender(e);
+  const dir = checkId(id);
+  const infos = JSON.parse(await fs.readFile(path.join(dir, 'infos.json'), 'utf8'));
+  const pc = await readParental();
+  if (pc.active && infos.age && infos.age > pc.maxAge) throw new Error(`Bloqué par le contrôle parental : ce jeu est classé ${infos.age}+.`);
+  if (pc.active && pc.noOnline && (infos.ageTags || []).includes('Les joueurs communiquent entre eux')) throw new Error('Bloqué par le contrôle parental : les joueurs de ce jeu peuvent se parler.');
+  for (const g of gameWins.values()) if (g.id === id && !g.win.isDestroyed()) { if (g.win.isMinimized()) g.win.restore(); g.win.focus(); return true; }
+  await startGameServer();
+  const gw = new BrowserWindow({
+    width: 1280, height: 800, minWidth: 480, minHeight: 360, title: infos.title || 'Maxy', backgroundColor: '#1e1838', show: false,
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    titleBarStyle: 'hidden',
+    ...(MAC ? { trafficLightPosition: { x: 14, y: 12 } } : { titleBarOverlay: { color: '#1e1838', symbolColor: '#ffffff', height: 40 } }),
+    webPreferences: { preload: path.join(__dirname, 'jeu-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
+  });
+  const wcId = gw.webContents.id;
+  gameWins.set(wcId, { id, infos, win: gw });
+  gw.once('ready-to-show', () => gw.show());
+  gw.on('closed', () => { gameWins.delete(wcId); if (win && !win.isDestroyed()) win.webContents.send('jeu:ferme', id); });
+  gw.on('enter-full-screen', () => gw.webContents.send('jeu:plein-ecran', true));
+  gw.on('leave-full-screen', () => gw.webContents.send('jeu:plein-ecran', false));
+  gw.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  gw.webContents.on('will-navigate', (ev, url) => { if (!url.startsWith(`http://127.0.0.1:${gamePort}/`)) ev.preventDefault(); });
+  gw.webContents.setVisualZoomLevelLimits(1, 1);
+  gw.loadURL(`http://127.0.0.1:${gamePort}/jeu.html`);
+  try { infos.lastPlayed = Date.now(); await fs.writeFile(path.join(dir, 'infos.json'), JSON.stringify(infos)); } catch { /* sans importance */ }
+  return true;
+});
+ipcMain.handle('jeu:infos', e => { const g = gameOf(e); return { id: g.id, title: g.infos.title || '', type: g.infos.type || '2d' }; });
+ipcMain.handle('jeu:lire', async e => {
+  const g = gameOf(e);
+  const b = await fs.readFile(path.join(GAMES_DIR(), g.id, 'jeu.maxycode'));
+  return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+});
+ipcMain.handle('jeu:demarre', e => { const g = gameOf(e); if (win && !win.isDestroyed()) win.webContents.send('jeu:demarre', g.id); });
+ipcMain.handle('jeu:journal', e => { gameOf(e); });
+ipcMain.handle('jeu:plein-ecran', e => { const g = gameOf(e); g.win.setFullScreen(!g.win.isFullScreen()); });
+
+// Jeu en ligne : le ticket est demandé à la fenêtre du store, où le joueur est connecté.
+const ticketWaiting = new Map();
+ipcMain.handle('jeu:ticket', e => {
+  const g = gameOf(e);
+  if (!win || win.isDestroyed()) return { error: 'Ouvre Maxy pour jouer en ligne.', code: 'offline' };
+  const rid = crypto.randomBytes(8).toString('hex');
+  return new Promise(resolve => {
+    ticketWaiting.set(rid, resolve);
+    win.webContents.send('ticket:demande', rid, g.id);
+    setTimeout(() => { if (ticketWaiting.delete(rid)) resolve({ error: 'Maxy ne répond pas.', code: 'offline' }); }, 20000);
+  });
+});
+ipcMain.handle('ticket:reponse', (e, rid, result) => {
+  checkSender(e);
+  const r = ticketWaiting.get(rid);
+  if (r) { ticketWaiting.delete(rid); r(result && typeof result === 'object' ? result : { error: 'Réponse invalide.' }); }
+});
+
+// ------------------------------------------------------------------ contrôle parental
+// Réglé sur cet ordinateur, protégé par un code à 4 chiffres (gardé chiffré). Il cache et bloque les jeux trop âgés.
+const PARENTAL_FILE = () => path.join(app.getPath('userData'), 'controle-parental.json');
+let pinFails = 0, pinLockUntil = 0;
+async function readParental() {
+  try { return { active: false, maxAge: 21, noOnline: false, ...JSON.parse(await fs.readFile(PARENTAL_FILE(), 'utf8')) }; }
+  catch { return { active: false, maxAge: 21, noOnline: false }; }
+}
+const hashPin = (pin, salt) => crypto.scryptSync(String(pin), salt, 32).toString('hex');
+function checkPin(pc, pin) {
+  if (Date.now() < pinLockUntil) throw new Error('Trop d\'essais. Réessaie dans une minute.');
+  const ok = pc.salt && pc.hash && crypto.timingSafeEqual(Buffer.from(hashPin(pin, pc.salt), 'hex'), Buffer.from(pc.hash, 'hex'));
+  if (!ok) { if (++pinFails >= 5) { pinFails = 0; pinLockUntil = Date.now() + 60000; } throw new Error('Code incorrect.'); }
+  pinFails = 0;
+}
+const AGES_OK = [3, 7, 12, 16, 18, 21];
+ipcMain.handle('parental:etat', async e => { checkSender(e); const pc = await readParental(); return { active: !!pc.active, maxAge: pc.maxAge, noOnline: !!pc.noOnline }; });
+ipcMain.handle('parental:regler', async (e, pin, maxAge, noOnline) => {
+  checkSender(e);
+  const pc = await readParental();
+  if (pc.active) checkPin(pc, pin);
+  else if (!/^[0-9]{4}$/.test(String(pin))) throw new Error('Choisis un code de 4 chiffres.');
+  if (!AGES_OK.includes(+maxAge)) throw new Error('Âge invalide.');
+  const salt = pc.active ? pc.salt : crypto.randomBytes(16).toString('hex');
+  const next = { active: true, maxAge: +maxAge, noOnline: !!noOnline, salt, hash: pc.active ? pc.hash : hashPin(pin, salt) };
+  await fs.writeFile(PARENTAL_FILE(), JSON.stringify(next));
+  return { active: true, maxAge: next.maxAge, noOnline: next.noOnline };
+});
+ipcMain.handle('parental:desactiver', async (e, pin) => {
+  checkSender(e);
+  const pc = await readParental();
+  if (!pc.active) return { active: false, maxAge: 21, noOnline: false };
+  checkPin(pc, pin);
+  await fs.rm(PARENTAL_FILE(), { force: true });
+  return { active: false, maxAge: 21, noOnline: false };
 });
 
 // ------------------------------------------------------------------ mises à jour de l'app

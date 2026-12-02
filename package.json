@@ -1,7 +1,7 @@
 {
   "name": "maxy",
   "productName": "Maxy",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Maxy : le store des jeux et applications MaxyGame",
   "homepage": "https://maxygame.web.app",
   "author": "MaxyGame <maxygame.web.app>",
@@ -9,7 +9,8 @@
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --publish never"
+    "dist": "electron-builder --publish never",
+    "copier-moteur": "node scripts/copier-moteur.js ../maxygame/public"
   },
   "dependencies": {
     "electron-updater": "^6.3.9"
@@ -29,9 +30,11 @@
     "files": [
       "main.js",
       "preload.js",
+      "jeu-preload.js",
       "offline.html",
       "splash.html",
-      "build/icon.png"
+      "build/icon.png",
+      "moteur/**/*"
     ],
     "protocols": [
       {

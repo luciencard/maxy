@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Maxy</title>
+  <style>
+    :root { --encre: #1e1838; --jaune: #ffcf3a; --doux: #a39dc4; }
+    html, body { margin: 0; height: 100%; background: #0d0f14; color: #fff; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; overflow: hidden; user-select: none; }
+    #top { position: fixed; inset: 0 0 auto 0; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 150px 0 14px; background: var(--encre); -webkit-app-region: drag; z-index: 3; }
+    body.mac #top { padding: 0 14px 0 84px; }
+    #top img { width: 20px; height: 20px; }
+    #top b { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #top .grow { flex: 1; }
+    #top button { -webkit-app-region: no-drag; padding: 5px 12px; border: 0; border-radius: 8px; background: #2f2856; color: #fff; font: 600 12px inherit; cursor: pointer; }
+    #top button:hover { background: #3d3570; }
+    #top button:disabled { opacity: .4; cursor: default; }
+    iframe { position: fixed; inset: 40px 0 0 0; width: 100%; height: calc(100% - 40px); border: 0; opacity: 0; transition: opacity .3s; }
+    iframe.ready { opacity: 1; }
+    body.full #top { display: none; } body.full iframe { inset: 0; height: 100%; }
+    #load { position: fixed; inset: 40px 0 0 0; display: grid; place-content: center; justify-items: center; gap: 14px; background: var(--encre); z-index: 2; transition: opacity .35s; }
+    #load.gone { opacity: 0; pointer-events: none; }
+    #load h1 { margin: 6px 0 0; font: 900 26px "Arial Black", sans-serif; text-align: center; max-width: 80vw; }
+    .bar { width: 260px; height: 8px; border-radius: 4px; background: #3a3260; overflow: hidden; }
+    .bar i { display: block; width: 0; height: 100%; background: var(--jaune); transition: width .2s; }
+    #step { color: var(--doux); }
+    #load.err .bar { display: none; } #load.err #step { color: #ff8a85; max-width: 480px; text-align: center; }
+    #log { position: fixed; left: 0; right: 0; bottom: 0; max-height: 120px; overflow-y: auto; padding: 6px 12px; background: rgba(11,10,22,.92); font: 11px/1.5 Consolas, monospace; color: #b9b4d6; z-index: 4; user-select: text; }
+    #log .error { color: #ff8a85; } #log .warn { color: var(--jaune); }
+  </style>
+</head>
+<body>
+  <div id="top"><img src="/site/maxygame.svg" alt=""><b id="title">Maxy</b><span class="grow"></span><button id="restart" disabled>Recommencer</button><button id="full">Plein écran (F11)</button><button id="logBtn" hidden>Erreurs</button></div>
+  <div id="load">
+    <img src="/site/maxygame.svg" width="72" height="72" alt="">
+    <h1 id="bigTitle"></h1>
+    <div class="bar"><i id="fill"></i></div>
+    <div id="step">Lecture du jeu…</div>
+  </div>
+  <div id="log" hidden></div>
+  <script type="module">
+    // Fenêtre d'un jeu installé : le fichier vient du disque (par l'app), le moteur vient de l'app. Pas besoin d'Internet.
+    import { runGame } from '/site/player.js';
+    const $ = id => document.getElementById(id);
+    const J = window.maxyJeu;
+    if (J && J.plateforme === 'darwin') document.body.classList.add('mac');
+    let shown = 0, running = null, errors = 0;
+    const step = (text, f) => {
+      if (text) $('step').textContent = text;
+      if (f != null) { shown = Math.max(shown, Math.round(f * 100)); $('fill').style.width = shown + '%'; }
+    };
+    const log = (level, text) => {
+      const line = document.createElement('div');
+      line.className = level; line.textContent = text;
+      $('log').appendChild(line);
+      if (level === 'error') { errors++; $('logBtn').hidden = false; $('logBtn').textContent = `Erreurs (${errors})`; }
+      if (J) J.journal(level, text);
+    };
+    $('logBtn').onclick = () => { $('log').hidden = !$('log').hidden; };
+    $('full').onclick = () => J && J.pleinEcran();
+    $('restart').onclick = () => running && running.restart();
+    document.addEventListener('keydown', e => { if (e.key === 'F11') { e.preventDefault(); J && J.pleinEcran(); } });
+    if (J) J.surPleinEcran(on => document.body.classList.toggle('full', on));
+    // Jeu en ligne : le ticket est demandé à la fenêtre du store, où le joueur est connecté.
+    window.__maxyNetTicket = () => (J ? J.ticket() : Promise.resolve({ error: 'Jeu en ligne indisponible.', code: 'offline' }));
+    try {
+      if (!J) throw new Error('Cette page s\'ouvre seulement dans Maxy.');
+      const info = await J.infos();
+      document.title = info.title || 'Maxy';
+      $('title').textContent = info.title || ''; $('bigTitle').textContent = info.title || '';
+      const bytes = await J.lire();
+      const frame = document.createElement('iframe');
+      frame.title = info.title || 'Jeu';
+      frame.allow = 'fullscreen; autoplay; gamepad; accelerometer; gyroscope';
+      document.body.appendChild(frame);
+      running = await runGame(frame, info.id, bytes, log, step);
+      frame.classList.add('ready'); frame.focus();
+      $('restart').disabled = false;
+      $('load').classList.add('gone');
+      J.demarre();
+    } catch (e) {
+      console.error(e);
+      $('load').classList.add('err');
+      step(e.message || 'Le jeu n\'a pas pu démarrer.');
+    }
+  </script>
+</body>
+</html>

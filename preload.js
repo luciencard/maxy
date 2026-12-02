@@ -13,7 +13,15 @@ if (location.origin === 'https://maxygame.web.app') {
     externe: url => ipcRenderer.invoke('app:externe', url),
     plateforme: process.platform,
     barre: sombre => ipcRenderer.invoke('app:barre', !!sombre),
-    surRoute: cb => ipcRenderer.on('route', (_e, route) => cb(route))
+    surRoute: cb => ipcRenderer.on('route', (_e, route) => cb(route)),
+    // Jeux lancés dans leur propre fenêtre (Maxy 1.2)
+    lancer: id => ipcRenderer.invoke('jeu:lancer', id),
+    surJeu: cb => { ipcRenderer.on('jeu:demarre', (_e, id) => cb('demarre', id)); ipcRenderer.on('jeu:ferme', (_e, id) => cb('ferme', id)); },
+    surTicket: cb => ipcRenderer.on('ticket:demande', async (_e, rid, id) => { let r; try { r = await cb(id); } catch { r = { error: 'Jeu en ligne indisponible.' }; } ipcRenderer.invoke('ticket:reponse', rid, r); }),
+    // Contrôle parental
+    parental: () => ipcRenderer.invoke('parental:etat'),
+    parentalRegler: (pin, maxAge, noOnline) => ipcRenderer.invoke('parental:regler', String(pin), +maxAge, !!noOnline),
+    parentalDesactiver: pin => ipcRenderer.invoke('parental:desactiver', String(pin))
   });
 }
 
