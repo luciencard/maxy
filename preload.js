@@ -1,0 +1,16 @@
+// Pont entre le store (page web) et l'app : seulement pour les pages de https://maxygame.web.app.
+const { contextBridge, ipcRenderer } = require('electron');
+
+if (location.origin === 'https://maxygame.web.app') {
+  contextBridge.exposeInMainWorld('maxy', {
+    app: true,
+    infos: () => ipcRenderer.invoke('app:infos'),
+    liste: () => ipcRenderer.invoke('jeux:liste'),
+    installer: (id, meta, bytes) => ipcRenderer.invoke('jeux:installer', id, meta, bytes),
+    lire: id => ipcRenderer.invoke('jeux:lire', id),
+    desinstaller: id => ipcRenderer.invoke('jeux:desinstaller', id),
+    ouvrirDossier: () => ipcRenderer.invoke('app:ouvrir-dossier'),
+    externe: url => ipcRenderer.invoke('app:externe', url),
+    surRoute: cb => ipcRenderer.on('route', (_e, route) => cb(route))
+  });
+}
