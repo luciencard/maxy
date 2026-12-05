@@ -238,7 +238,7 @@ export async function runGame(frame, id, archive, log = () => {}, step = () => {
     let errors = 0;
     if (first) step('Préparation des scripts…', 0.85);
     const compile = async (target, rel) => {
-      if (rel && /\.js$/i.test(rel)) return; // Script JavaScript : lancé par maxyjs.js
+      if (rel && /\.(js|py)$/i.test(rel)) return; // Script JavaScript ou Python : lancé par maxyjs.js
       const mc = compileMaxyCode(read(rel), { resolve: n => (files[n] ? read(n) : null) });
       const list = [...mc.errors, ...((await sc.setCode(target, mc.code)) || []).map(e => {
         const from = originOf(mc, e.line || 1);

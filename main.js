@@ -1,8 +1,9 @@
 // Maxy : l'app de bureau du store MaxyGame (Windows, macOS, Linux).
 // La fenêtre affiche le store hébergé sur https://maxygame.web.app/app/ (il se met à jour sans réinstaller l'app).
 // Cette partie s'occupe seulement de ce qu'une page web ne peut pas faire : garder les jeux installés sur le disque,
-// les liens maxy://, la connexion Google/Microsoft et les mises à jour de l'app.
-const { app, BrowserWindow, ipcMain, shell, Menu, dialog } = require('electron');
+// les liens maxy://, les raccourcis des jeux sur le bureau, le lancement direct d'un jeu et les mises à jour de l'app.
+const { app, BrowserWindow, ipcMain, shell, Menu, dialog, nativeImage } = require('electron');
+const raccourcis = require('./raccourcis.js');
 const path = require('path');
 const fs = require('fs/promises');
 
@@ -15,6 +16,9 @@ const GAMES_DIR = () => path.join(app.getPath('userData'), 'jeux');
 
 // Google refuse la connexion dans les navigateurs « intégrés » : on se présente comme Chrome.
 app.userAgentFallback = app.userAgentFallback.replace(/\s(maxy|Maxy)\/\S+/g, '').replace(/\sElectron\/\S+/, '');
+
+// Tests : un profil à part (jeux, réglages, connexion), sans toucher à celui de l'utilisateur.
+if (process.env.MAXY_USERDATA) app.setPath('userData', process.env.MAXY_USERDATA);
 
 let win = null;
 let pendingLink = null;
@@ -42,11 +46,17 @@ function openLink(url) {
   } else pendingLink = route;
 }
 
+// Raccourci d'un jeu : Maxy.exe --jeu=<id> ouvre le jeu tout de suite, sans montrer le store.
+const jeuArg = argv => { const a = (argv || []).find(x => typeof x === 'string' && x.startsWith('--jeu=')); const id = a && a.slice(6); return id && ID_RE.test(id) ? id : null; };
+const DIRECT = jeuArg(process.argv);   // lancé par un raccourci de jeu
+
 if (!app.requestSingleInstanceLock()) app.quit();
 app.on('second-instance', (_e, argv) => {
+  const id = jeuArg(argv);
+  if (id) { lancerDepuisRaccourci(id); return; }
   const link = argv.find(a => a.startsWith('maxy://'));
   if (link) openLink(link);
-  else if (win) { if (win.isMinimized()) win.restore(); win.focus(); }
+  else if (win) { if (!win.isVisible()) win.show(); if (win.isMinimized()) win.restore(); win.focus(); }
 });
 app.on('open-url', (e, url) => { e.preventDefault(); openLink(url); }); // macOS
 
@@ -80,7 +90,7 @@ function showSplash() {
 function closeSplash() { if (splash && !splash.isDestroyed()) splash.close(); }
 
 const MAC = process.platform === 'darwin';
-function createWindow() {
+function createWindow(hidden = false) {
   const st = loadState();
   win = new BrowserWindow({
     x: st.x, y: st.y, width: st.width || 1280, height: st.height || 820, minWidth: 940, minHeight: 600,
@@ -89,14 +99,16 @@ function createWindow() {
     // Pas de barre de titre ni de menu Windows : le store dessine sa propre barre ; seuls les boutons de la fenêtre restent.
     titleBarStyle: 'hidden',
     ...(MAC ? { trafficLightPosition: { x: 18, y: 20 } } : { titleBarOverlay: { color: '#e9e6f2', symbolColor: '#1e1838', height: 56 } }),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
+    // Store caché (jeu lancé depuis un raccourci) : il doit tourner normalement pour le compte et les jeux en ligne.
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: !hidden }
   });
   win.once('ready-to-show', () => {
+    if (hidden) return;   // lancement direct d'un jeu : le store reste caché (compte, jeux en ligne)
     if (st.maximized) win.maximize();
     win.show();
     closeSplash();
   });
-  setTimeout(() => { if (win && !win.isVisible()) { win.show(); closeSplash(); } }, 20000);
+  if (!hidden) setTimeout(() => { if (win && !win.isVisible()) { win.show(); closeSplash(); } }, 20000);
   ['resize', 'move', 'close'].forEach(ev => win.on(ev, saveState));
   // Une app, pas une page web : pas de zoom à la molette ni au pavé tactile.
   win.webContents.setVisualZoomLevelLimits(1, 1);
@@ -106,7 +118,7 @@ function createWindow() {
     if (input.type !== 'keyDown') return;
     const mod = MAC ? input.meta : input.control;
     const k = input.key.toLowerCase();
-    if ((mod && k === 'r') || k === 'f5') { e.preventDefault(); win.loadURL(STORE_URL); }
+    if ((mod && k === 'r') || k === 'f5') { e.preventDefault(); storeReady = waitStore(); win.loadURL(STORE_URL); }
     else if (k === 'f11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
     else if (mod && input.shift && k === 'i') { e.preventDefault(); win.webContents.toggleDevTools(); }
     else if (mod && (k === '+' || k === '-' || k === '=' || k === '0')) e.preventDefault();
@@ -136,6 +148,17 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.on('closed', () => { win = null; });
+  storeReady = waitStore();
+}
+// Le store est prêt quand sa page a fini de charger.
+let storeReady = Promise.resolve();
+function waitStore() { return new Promise(res => { if (!win) return res(); win.webContents.once('did-finish-load', res); setTimeout(res, 20000); }); }
+function montrerStore(route) {
+  if (!win) createWindow();
+  if (route) win.webContents.send('route', route);
+  if (!win.isVisible()) { const st = loadState(); if (st.maximized) win.maximize(); win.show(); }
+  if (win.isMinimized()) win.restore();
+  win.focus();
 }
 
 // ------------------------------------------------------------------ jeux installés
@@ -174,7 +197,12 @@ ipcMain.handle('jeux:installer', async (e, id, meta, bytes) => {
   // Écriture dans un fichier temporaire puis renommage : un jeu à moitié écrit n'est jamais lancé.
   await fs.writeFile(path.join(dir, 'jeu.maxycode.tmp'), bytes);
   await fs.rename(path.join(dir, 'jeu.maxycode.tmp'), path.join(dir, 'jeu.maxycode'));
-  const infos = { ...cleanMeta(meta), size: bytes.length, installedAt: Date.now() };
+  let old = {};
+  try { old = JSON.parse(await fs.readFile(path.join(dir, 'infos.json'), 'utf8')); } catch { /* nouvelle installation */ }
+  const infos = { ...cleanMeta(meta), size: bytes.length, installedAt: old.installedAt || Date.now(), lastPlayed: old.lastPlayed };
+  // Raccourcis sur le bureau et dans le menu Démarrer, avec le logo du jeu (refaits à chaque mise à jour : nom et logo à jour)
+  await raccourcis.remove(old.raccourcis);
+  infos.raccourcis = await raccourcis.create(dir, id, infos).catch(() => []);
   await fs.writeFile(path.join(dir, 'infos.json'), JSON.stringify(infos));
   return { id, ...infos };
 });
@@ -195,6 +223,7 @@ ipcMain.handle('jeux:lire', async (e, id) => {
 
 ipcMain.handle('jeux:desinstaller', async (e, id) => {
   checkSender(e);
+  try { await raccourcis.remove(JSON.parse(await fs.readFile(path.join(checkId(id), 'infos.json'), 'utf8')).raccourcis); } catch { /* pas de raccourci */ }
   await fs.rm(checkId(id), { recursive: true, force: true });
   return true;
 });
@@ -231,7 +260,7 @@ const ENGINE_DIR = path.join(__dirname, 'moteur');
 const MIME = {
   html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css; charset=utf-8',
   json: 'application/json', svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', wav: 'audio/wav', mp3: 'audio/mpeg', ogg: 'audio/ogg',
-  wasm: 'application/wasm', txt: 'text/plain; charset=utf-8', woff2: 'font/woff2', ttf: 'font/ttf'
+  wasm: 'application/wasm', txt: 'text/plain; charset=utf-8', woff2: 'font/woff2', ttf: 'font/ttf', zip: 'application/zip', glb: 'model/gltf-binary', webp: 'image/webp'
 };
 let gamePort = 0, serverStarting = null;
 function startGameServer() {
@@ -271,6 +300,9 @@ function gameOf(e) {
 
 ipcMain.handle('jeu:lancer', async (e, id) => {
   checkSender(e);
+  return lancerJeu(id);
+});
+async function lancerJeu(id) {
   const dir = checkId(id);
   const infos = JSON.parse(await fs.readFile(path.join(dir, 'infos.json'), 'utf8'));
   const pc = await readParental();
@@ -278,17 +310,28 @@ ipcMain.handle('jeu:lancer', async (e, id) => {
   if (pc.active && pc.noOnline && (infos.ageTags || []).includes('Les joueurs communiquent entre eux')) throw new Error('Bloqué par le contrôle parental : les joueurs de ce jeu peuvent se parler.');
   for (const g of gameWins.values()) if (g.id === id && !g.win.isDestroyed()) { if (g.win.isMinimized()) g.win.restore(); g.win.focus(); return true; }
   await startGameServer();
+  // Le jeu a sa propre icône (fenêtre et barre des tâches), comme une vraie app.
+  let icon = path.join(__dirname, 'build', 'icon.png');
+  try { await fs.access(path.join(dir, 'icone.png')); icon = path.join(dir, 'icone.png'); } catch { /* ancienne installation */ }
   const gw = new BrowserWindow({
     width: 1280, height: 800, minWidth: 480, minHeight: 360, title: infos.title || 'Maxy', backgroundColor: '#1e1838', show: false,
-    icon: path.join(__dirname, 'build', 'icon.png'),
+    icon: nativeImage.createFromPath(icon),
     titleBarStyle: 'hidden',
     ...(MAC ? { trafficLightPosition: { x: 14, y: 12 } } : { titleBarOverlay: { color: '#1e1838', symbolColor: '#ffffff', height: 40 } }),
     webPreferences: { preload: path.join(__dirname, 'jeu-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
   });
   const wcId = gw.webContents.id;
   gameWins.set(wcId, { id, infos, win: gw });
-  gw.once('ready-to-show', () => gw.show());
-  gw.on('closed', () => { gameWins.delete(wcId); if (win && !win.isDestroyed()) win.webContents.send('jeu:ferme', id); });
+  if (process.platform === 'win32') {
+    try { gw.setAppDetails({ appId: `app.maxygame.jeu.${id}`, appIconPath: path.join(dir, 'icone.ico'), appIconIndex: 0, relaunchCommand: `"${process.execPath}" --jeu=${id}`, relaunchDisplayName: infos.title || 'Jeu' }); } catch { /* ancienne installation */ }
+  }
+  gw.once('ready-to-show', () => { gw.show(); gw.focus(); closeSplash(); });
+  gw.on('closed', () => {
+    gameWins.delete(wcId);
+    if (win && !win.isDestroyed()) win.webContents.send('jeu:ferme', id);
+    // Lancé par un raccourci : quand le dernier jeu se ferme et que le store n'a pas été ouvert, Maxy s'arrête.
+    if (!gameWins.size && win && !win.isDestroyed() && !win.isVisible()) app.quit();
+  });
   gw.on('enter-full-screen', () => gw.webContents.send('jeu:plein-ecran', true));
   gw.on('leave-full-screen', () => gw.webContents.send('jeu:plein-ecran', false));
   gw.webContents.setWindowOpenHandler(({ url }) => { if (/^https:\/\//.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -297,7 +340,40 @@ ipcMain.handle('jeu:lancer', async (e, id) => {
   gw.loadURL(`http://127.0.0.1:${gamePort}/jeu.html`);
   try { infos.lastPlayed = Date.now(); await fs.writeFile(path.join(dir, 'infos.json'), JSON.stringify(infos)); } catch { /* sans importance */ }
   return true;
+}
+
+// ------------------------------------------------------------------ compte obligatoire pour jouer
+// Le store (même caché) sait si le joueur est connecté. Sans compte, on montre le store pour se connecter.
+const compteWaiting = new Map();
+function compteConnecte() {
+  return new Promise(resolve => {
+    if (!win || win.isDestroyed()) return resolve(null);
+    const rid = crypto.randomBytes(8).toString('hex');
+    compteWaiting.set(rid, resolve);
+    win.webContents.send('compte:demande', rid);
+    setTimeout(() => { if (compteWaiting.delete(rid)) resolve(null); }, 15000);
+  });
+}
+ipcMain.handle('compte:reponse', (e, rid, connecte) => {
+  checkSender(e);
+  const r = compteWaiting.get(rid);
+  if (r) { compteWaiting.delete(rid); r(!!connecte); }
 });
+async function lancerDepuisRaccourci(id) {
+  try {
+    await fs.access(path.join(checkId(id), 'jeu.maxycode'));
+  } catch { montrerStore(`#/jeu/${id}`); return; }   // jeu désinstallé : sa page dans le store
+  if (!win) createWindow(true);
+  await storeReady;
+  const ok = await compteConnecte();
+  if (ok !== true) { closeSplash(); montrerStore('#/compte-requis'); return; }
+  try { await lancerJeu(id); }
+  catch (e) {
+    closeSplash();
+    await dialog.showMessageBox({ type: 'warning', title: 'Maxy', message: 'Le jeu ne peut pas s\'ouvrir.', detail: String(e && e.message || e).replace(/^.*?Error: /, '') });
+    if (!gameWins.size && win && !win.isVisible()) app.quit();
+  }
+}
 ipcMain.handle('jeu:infos', e => { const g = gameOf(e); return { id: g.id, title: g.infos.title || '', type: g.infos.type || '2d' }; });
 ipcMain.handle('jeu:lire', async e => {
   const g = gameOf(e);
@@ -410,11 +486,28 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// Jeux installés avant Maxy 1.3 : on leur crée leurs raccourcis une fois.
+async function raccourcisManquants() {
+  let dirs = [];
+  try { dirs = await fs.readdir(GAMES_DIR()); } catch { return; }
+  for (const id of dirs) {
+    if (!ID_RE.test(id)) continue;
+    const dir = path.join(GAMES_DIR(), id), f = path.join(dir, 'infos.json');
+    try {
+      const infos = JSON.parse(await fs.readFile(f, 'utf8'));
+      if (infos.raccourcis) continue;
+      infos.raccourcis = await raccourcis.create(dir, id, infos);
+      await fs.writeFile(f, JSON.stringify(infos));
+    } catch { /* jeu incomplet */ }
+  }
+}
+
 app.whenReady().then(() => {
   buildMenu();
-  showSplash();
-  createWindow();
+  if (DIRECT) lancerDepuisRaccourci(DIRECT);
+  else { showSplash(); createWindow(); }
   setupUpdates();
+  raccourcisManquants();
   app.on('activate', () => { if (!win) createWindow(); });
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

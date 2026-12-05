@@ -21,9 +21,16 @@ if (location.origin === 'https://maxygame.web.app') {
     // Contrôle parental
     parental: () => ipcRenderer.invoke('parental:etat'),
     parentalRegler: (pin, maxAge, noOnline) => ipcRenderer.invoke('parental:regler', String(pin), +maxAge, !!noOnline),
-    parentalDesactiver: pin => ipcRenderer.invoke('parental:desactiver', String(pin))
+    parentalDesactiver: pin => ipcRenderer.invoke('parental:desactiver', String(pin)),
+    // Maxy 1.3 : l'app demande si le joueur est connecté (jeu lancé depuis son raccourci du bureau)
+    surCompte: cb => { compteCb = cb; compteFile.splice(0).forEach(repondreCompte); }
   });
 }
+// Les demandes arrivées avant que le store ne soit prêt attendent ici.
+let compteCb = null;
+const compteFile = [];
+async function repondreCompte(rid) { let ok = false; try { ok = await compteCb(); } catch { ok = false; } ipcRenderer.invoke('compte:reponse', rid, !!ok); }
+if (location.origin === 'https://maxygame.web.app') ipcRenderer.on('compte:demande', (_e, rid) => { if (compteCb) repondreCompte(rid); else compteFile.push(rid); });
 
 // Une vraie app : marque la page pour que le store dessine sa barre de titre.
 if (location.origin === 'https://maxygame.web.app') {
